@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "@capacitor/core": "^6.1.0"
+  },
+  "description": "VOXIS 纯单机英语学习安卓版（Capacitor + 内置词库 + 离线美音模型，零联网）",
+  "devDependencies": {
+    "@capacitor/android": "^6.1.0",
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^6.1.0"
+  },
+  "name": "voxis-apk",
+  "private": true,
+  "scripts": {
+    "assets": "npx capacitor-assets generate --android",
+    "cap:sync": "npx cap sync android"
+  },
+  "version": "2.0.0"
+}
