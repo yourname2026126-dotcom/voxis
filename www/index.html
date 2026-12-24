@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>VOXIS</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <section id="page-home" class="page">
+    <div id="feedFilters"></div>
+    <div id="feed"></div>
+  </section>
+
+  <section id="page-learn" class="page active">
+    <div id="learnHead">
+      <div class="setRow">
+        <span class="setLabel">口音</span>
+        <div class="seg" id="accentSeg">
+          <button data-accent="us">美音</button>
+          <button data-accent="uk">英音</button>
+        </div>
+        <label class="autoRead"><input type="checkbox" id="autoReadChk"><span class="switch"></span>自动朗读</label>
+      </div>
+      <div class="setRow">
+        <span class="setLabel">语速</span>
+        <div class="seg" id="speedSeg">
+          <button data-speed="0.6">0.6x</button>
+          <button data-speed="0.8">0.8x</button>
+          <button data-speed="1">1.0x</button>
+          <button data-speed="1.2">1.2x</button>
+        </div>
+        <span id="todayStat" class="todayStat"></span>
+      </div>
+      <div id="subTabs"></div>
+    </div>
+    <div id="learnBody"></div>
+  </section>
+
+  <section id="page-me" class="page">
+    <div id="meBody"></div>
+  </section>
+
+  <nav id="tabbar">
+    <div id="tabBubble"></div>
+    <button class="tabBtn" data-page="home"><span class="tabIcon">⌂</span><span class="tabText">主页</span></button>
+    <button class="tabBtn active" data-page="learn"><span class="tabIcon">🎓</span><span class="tabText">学习</span></button>
+    <button class="tabBtn" data-page="me"><span class="tabIcon">◉</span><span class="tabText">我的</span></button>
+  </nav>
+
+  <div id="sheetWrap" class="hidden">
+    <div id="sheetMask"></div>
+    <div id="sheet"><div id="sheetHandle"></div><div id="sheetBody"></div></div>
+  </div>
+  <div id="toast" class="hidden"></div>
+  <div id="bootTip">VOXIS 加载词库中…</div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
