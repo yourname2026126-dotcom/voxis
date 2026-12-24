@@ -1,6 +1,6 @@
 "use strict";
 /* VOXIS 纯单机版：界面+词库全在 APK 内，零联网。
-   美音 = APK 内置离线模型（原生插件 VoxisTts）；英音 = 手机系统语音 en-GB。 */
+   发音只有美音 = APK 内置离线模型（原生插件 VoxisTts）。 */
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -13,9 +13,9 @@ const bookLabel = id => (BOOKS.find(b => b.id === id) || {}).label || id;
 /* ---------------- 本地状态 ---------------- */
 const LS_KEY = "voxis_v1";
 let S = {
-  settings: { accent: "us", speed: 1, autoRead: false, theme: "#0a84ff", dark: "auto", frost: true },
+  settings: { speed: 1, autoRead: false, theme: "#0a84ff", dark: "auto", frost: true },
   profile: { name: "世", sig: "慢慢学，一天一点点。", school: "东京大学", country: "日本",
-             gender: "男", age: "18岁", avatar: "", cover: "", coverScope: "half", learnBg: "" },
+             gender: "男", age: "18岁", avatar: "", cover: "", coverScope: "half", learnBg: "", learnBgScope: "half" },
   favs: {}, likes: {}, learned: {}, srs: {},
   today: { date: "", know: 0, fuzzy: 0, unknown: 0 }
 };
@@ -26,6 +26,7 @@ try {
     S.profile = Object.assign(S.profile, p.profile || {});
     S.favs = p.favs || {}; S.likes = p.likes || {}; S.learned = p.learned || {};
     S.srs = p.srs || {}; S.today = p.today || S.today;
+    delete S.settings.accent; // v2.1 起只有美音，旧口音设置直接丢弃
   }
 } catch (e) {}
 function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) { toast("本地空间不够，图片没存下"); } }
@@ -46,14 +47,10 @@ async function loadBook(id) {
 async function loadAllBooks() { for (const b of BOOKS) await loadBook(b.id); }
 function lookup(word) { return wordIndex.get(String(word).toLowerCase()) || null; }
 function meaningOf(e) { return (e.t || []).map(x => (x[0] ? x[0] + " " : "") + x[1]).join("；"); }
-function phonOf(e) {
-  const us = e.us ? "美 /" + e.us + "/" : "", uk = e.uk ? "英 /" + e.uk + "/" : "";
-  return S.settings.accent === "uk" ? [uk, us].filter(Boolean).join("  ") : [us, uk].filter(Boolean).join("  ");
-}
+function phonOf(e) { return e.us ? "/" + e.us + "/" : ""; }
 
-/* ---------------- 发音 ----------------
-   美音：原生离线模型插件（APK 内）；没有插件时（电脑预览）用系统 en-US。
-   英音：系统语音 en-GB，没有就退到任意英文声音，绝不报错。 */
+/* ---------------- 发音（只有美音） ----------------
+   原生离线模型插件（APK 内）；没有插件时（电脑预览）用系统 en-US 兜底。 */
 let speakSeq = 0;
 function nativeTts() {
   try { return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.VoxisTts) || null; }
@@ -78,7 +75,6 @@ function speak(text) {
   stopSpeak();
   const seq = ++speakSeq;
   const rate = S.settings.speed || 1;
-  if (S.settings.accent === "uk") { sysSpeak(clean, "en-GB", rate); return; }
   const nt = nativeTts();
   if (nt && nt.speak) {
     nt.speak({ text: clean, rate: rate }).catch(() => { if (seq === speakSeq) sysSpeak(clean, "en-US", rate); });
@@ -138,17 +134,11 @@ function applySettings() {
     (S.settings.dark === "auto" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
   document.body.classList.toggle("dark", !!dark);
   document.body.classList.toggle("noFrost", !S.settings.frost);
-  $$("#accentSeg button").forEach(b => b.classList.toggle("on", b.dataset.accent === S.settings.accent));
   $$("#speedSeg button").forEach(b => b.classList.toggle("on", parseFloat(b.dataset.speed) === S.settings.speed));
   $("#autoReadChk").checked = !!S.settings.autoRead;
+  applyLearnBg();
   renderTodayStat();
 }
-$("#accentSeg").addEventListener("click", e => {
-  const b = e.target.closest("button"); if (!b) return;
-  S.settings.accent = b.dataset.accent; save(); applySettings(); stopSpeak();
-  toast(b.dataset.accent === "us" ? "美音：离线模型朗读" : "英音：手机系统语音朗读");
-  if (currentSub === "cards") renderCards(false);
-});
 $("#speedSeg").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   S.settings.speed = parseFloat(b.dataset.speed); save(); applySettings();
@@ -236,6 +226,20 @@ function openDeep(book, e) {
     f.classList.toggle("marked", isFav(e.w)); renderTodayStat(); refreshFavButtons(e.w);
   });
 }
+function openQuoteDeep(q) {
+  const key = "quote:" + q.id;
+  openSheet('<div class="feedTags" style="margin-bottom:10px"><span class="tag">名言</span></div>' +
+    '<div class="quoteBig">“' + esc(q.en) + '”</div>' +
+    '<div class="phon">— ' + esc(q.author) + '</div>' +
+    '<div class="meaning">' + esc(q.zh) + "</div>" +
+    '<div class="btnRow"><button class="btn primary" data-say="' + esc(q.en) + '">🔊 读名言</button>' +
+    '<button class="btn' + (isFav(key) ? " marked" : "") + '" id="deepFav">' + (isFav(key) ? "★ 已收藏" : "☆ 收藏") + "</button></div>");
+  const f = $("#deepFav");
+  if (f) f.addEventListener("click", () => {
+    setFav(key, "quotes"); f.textContent = isFav(key) ? "★ 已收藏" : "☆ 收藏";
+    f.classList.toggle("marked", isFav(key)); renderTodayStat(); refreshFavButtons(key);
+  });
+}
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-say]");
   if (b) { e.stopPropagation(); speak(b.dataset.say); }
@@ -247,17 +251,104 @@ function refreshFavButtons(word) {
   });
 }
 
+
+/* 名言（内置，英文原句 + 作者 + 中文翻译，点卡美音朗读） */
+const QUOTES = [
+["When something is important enough, you do it even if the odds are not in your favor.","Elon Musk","当一件事足够重要时，即使胜算不大，你也要去做。"],
+["I think it is possible for ordinary people to choose to be extraordinary.","Elon Musk","我认为普通人也可以选择变得非凡。"],
+["Stay hungry, stay foolish.","Steve Jobs","求知若饥，虚心若愚。"],
+["The only way to do great work is to love what you do.","Steve Jobs","成就伟业的唯一途径，就是热爱你所做的事。"],
+["Innovation distinguishes between a leader and a follower.","Steve Jobs","创新是领导者与跟随者的区别。"],
+["Imagination is more important than knowledge.","Albert Einstein","想象力比知识更重要。"],
+["Life is like riding a bicycle. To keep your balance, you must keep moving.","Albert Einstein","人生就像骑自行车，想保持平衡，就得一直向前。"],
+["In the middle of difficulty lies opportunity.","Albert Einstein","困难之中，藏着机会。"],
+["Success is not final, failure is not fatal: it is the courage to continue that counts.","Winston Churchill","成功不是终点，失败也不是末日，重要的是继续前行的勇气。"],
+["If you're going through hell, keep going.","Winston Churchill","如果你正经历地狱，那就继续走下去。"],
+["The only thing we have to fear is fear itself.","Franklin D. Roosevelt","我们唯一需要恐惧的，就是恐惧本身。"],
+["Believe you can and you're halfway there.","Theodore Roosevelt","相信你能做到，你就已经成功了一半。"],
+["Do what you can, with what you have, where you are.","Theodore Roosevelt","在你所在之处，用你所有之物，做你能做之事。"],
+["The best and most beautiful things in the world cannot be seen or even touched. They must be felt with the heart.","Helen Keller","世上最美好、最美丽的事物，看不见也摸不着，必须用心去感受。"],
+["Alone we can do so little; together we can do so much.","Helen Keller","一个人能做的很少，一起能做的很多。"],
+["The secret of getting ahead is getting started.","Mark Twain","领先的秘诀，就是开始行动。"],
+["Twenty years from now you will be more disappointed by the things you didn't do than by the ones you did do.","Mark Twain","二十年后，让你更失望的会是那些你没做的事，而不是你做过的事。"],
+["Be yourself; everyone else is already taken.","Oscar Wilde","做你自己吧，别人都已经有人做了。"],
+["We are all in the gutter, but some of us are looking at the stars.","Oscar Wilde","我们都在阴沟里，但总有人仰望星空。"],
+["Be the change that you wish to see in the world.","Mahatma Gandhi","成为你希望在世界上看到的改变。"],
+["The future depends on what you do today.","Mahatma Gandhi","未来取决于你今天所做的事。"],
+["It always seems impossible until it's done.","Nelson Mandela","事情在做成之前，总是看似不可能。"],
+["Education is the most powerful weapon which you can use to change the world.","Nelson Mandela","教育是你能用来改变世界的最强大的武器。"],
+["The more I study, the more insatiable do I feel my genius for it to be.","Ada Lovelace","我学得越多，就越觉得自己对学习的渴望永不满足。"],
+["One never notices what has been done; one can only see what remains to be done.","Marie Curie","人从不注意已经做完的，只看见还有什么没做完。"],
+["Genius is one percent inspiration and ninety-nine percent perspiration.","Thomas Edison","天才是百分之一的灵感，加上百分之九十九的汗水。"],
+["I have not failed. I've just found 10,000 ways that won't work.","Thomas Edison","我没有失败，我只是发现了一万种行不通的方法。"],
+["Whether you think you can or you think you can't, you're right.","Henry Ford","无论你认为自己能还是不能，你都是对的。"],
+["If I had asked people what they wanted, they would have said faster horses.","Henry Ford","如果我问人们想要什么，他们会说要更快的马。"],
+["The journey of a thousand miles begins with a single step.","Lao Tzu","千里之行，始于足下。"],
+["Knowing yourself is the beginning of all wisdom.","Aristotle","认识自己，是一切智慧的开端。"],
+["We are what we repeatedly do. Excellence, then, is not an act, but a habit.","Aristotle","我们重复做的事造就了我们。卓越不是一种行为，而是一种习惯。"],
+["The unexamined life is not worth living.","Socrates","未经审视的人生不值得过。"],
+["I know that I know nothing.","Socrates","我只知道我一无所知。"],
+["That which does not kill us makes us stronger.","Friedrich Nietzsche","那些杀不死我们的，终将使我们更强大。"],
+["He who has a why to live can bear almost any how.","Friedrich Nietzsche","一个人知道自己为什么而活，就能忍受任何一种生活。"],
+["To be, or not to be, that is the question.","William Shakespeare","生存还是毁灭，这是一个问题。"],
+["All the world's a stage, and all the men and women merely players.","William Shakespeare","全世界是一个舞台，所有男女都只是演员。"],
+["It is never too late to be what you might have been.","George Eliot","成为你本可以成为的人，永远不晚。"],
+["No one can make you feel inferior without your consent.","Eleanor Roosevelt","未经你的同意，没有人能让你感到自卑。"],
+["The future belongs to those who believe in the beauty of their dreams.","Eleanor Roosevelt","未来属于那些相信梦想之美的人。"],
+["In three words I can sum up everything I've learned about life: it goes on.","Robert Frost","我可以用三个词总结人生的一切：它还在继续。"],
+["Two roads diverged in a wood, and I took the one less traveled by.","Robert Frost","林中有两条路，我选择了人迹更少的那一条。"],
+["Hope is the thing with feathers that perches in the soul.","Emily Dickinson","希望是栖息在灵魂中的羽毛之物。"],
+["There is no greater agony than bearing an untold story inside you.","Maya Angelou","没有什么痛苦比心里藏着一个未讲述的故事更大。"],
+["You may encounter many defeats, but you must not be defeated.","Maya Angelou","你可能会遭遇许多失败，但你绝不能被打败。"],
+["Darkness cannot drive out darkness; only light can do that.","Martin Luther King Jr.","黑暗驱逐不了黑暗，只有光可以。"],
+["The time is always right to do what is right.","Martin Luther King Jr.","做正确的事，任何时候都是对的时机。"],
+["Ask not what your country can do for you; ask what you can do for your country.","John F. Kennedy","不要问国家能为你做什么，要问你能为国家做什么。"],
+["That's one small step for a man, one giant leap for mankind.","Neil Armstrong","这是我个人的一小步，却是人类的一大步。"],
+["The beginning is the most important part of the work.","Plato","开始，是工作中最重要的一部分。"],
+["Simplicity is the ultimate sophistication.","Leonardo da Vinci","简约是极致的精致。"],
+["Learning never exhausts the mind.","Leonardo da Vinci","学习永远不会使心灵疲惫。"],
+["Quality means doing it right when no one is looking.","Henry Ford","品质，就是没人看着的时候也把事情做对。"],
+["It does not matter how slowly you go as long as you do not stop.","Confucius","只要不停止，走得再慢也没有关系。"],
+["Everything has beauty, but not everyone sees it.","Confucius","一切都有美，但不是每个人都看得见。"],
+["The best time to plant a tree was twenty years ago. The second best time is now.","Chinese Proverb","种一棵树最好的时间是二十年前，其次是现在。"],
+["In the midst of chaos, there is also opportunity.","Sun Tzu","混乱之中，也藏着机会。"],
+["What we achieve inwardly will change outer reality.","Plutarch","内在的成就，会改变外在的现实。"],
+["Happiness depends upon ourselves.","Aristotle","幸福取决于我们自己。"],
+["Turn your wounds into wisdom.","Oprah Winfrey","把你的伤口变成智慧。"],
+["The biggest adventure you can take is to live the life of your dreams.","Oprah Winfrey","你能经历的最大冒险，就是过你梦想中的生活。"],
+["Do not wait to strike till the iron is hot; but make it hot by striking.","William Butler Yeats","不要等铁热了再打，要靠打让它变热。"],
+["Education is not the filling of a pail, but the lighting of a fire.","William Butler Yeats","教育不是灌满一桶水，而是点燃一把火。"],
+["It is not the strongest of the species that survives, nor the most intelligent, but the one most responsive to change.","Charles Darwin","生存下来的不是最强壮的，也不是最聪明的，而是最能适应变化的。"],
+["Nothing in life is to be feared, it is only to be understood. Now is the time to understand more, so that we may fear less.","Marie Curie","生活中没有什么可怕的，只有需要理解的。现在是理解更多的时候，这样我们就能少一点恐惧。"]
+].map((q, i) => ({ id: "q" + i, en: q[0], author: q[1], zh: q[2] }));
+const quoteById = id => QUOTES.find(q => q.id === id) || null;
+
+/* 学习页背景：半面 = 上半屏，整页 = 铺满整个学习页；选完立刻生效 */
+function applyLearnBg() {
+  const layer = $("#learnBgLayer"); if (!layer) return;
+  const bg = S.profile.learnBg || "";
+  layer.classList.toggle("hidden", !bg);
+  layer.classList.toggle("full", S.profile.learnBgScope === "full");
+  layer.classList.toggle("half", S.profile.learnBgScope !== "full");
+  layer.style.backgroundImage = bg ? 'url("' + bg + '")' : "";
+  document.body.classList.toggle("hasLearnBg", !!bg);
+}
+
 /* ---------------- 主页 feed ---------------- */
 let feedFilter = "all", feedSeed = Date.now(), feedItems = [], feedRendered = 0, feedCurrent = 0;
-const FEED_FILTERS = [["all", "全部"], ["cet4", "四级"], ["cet6", "六级"], ["ielts", "雅思"], ["daily", "日常"]];
+const FEED_FILTERS = [["all", "全部"], ["cet4", "四级"], ["cet6", "六级"], ["ielts", "雅思"], ["daily", "日常"], ["quotes", "名言"]];
 function renderFeedFilters() {
   $("#feedFilters").innerHTML = FEED_FILTERS.map(f =>
     '<button class="feedChip' + (feedFilter === f[0] ? " on" : "") + '" data-ff="' + f[0] + '">' + f[1] + "</button>").join("") +
-    '<button class="feedChip" data-ff="__new">换一批</button>';
+    '<button class="feedChip" data-ff="__new">换一批</button>' +
+    '<button class="feedChip feedRefresh" data-ff="__refresh" aria-label="刷新">⟳</button>';
 }
 $("#feedFilters").addEventListener("click", e => {
   const b = e.target.closest("[data-ff]"); if (!b) return;
-  if (b.dataset.ff === "__new") feedSeed = Date.now(); else feedFilter = b.dataset.ff;
+  if (b.dataset.ff === "__new" || b.dataset.ff === "__refresh") {
+    feedSeed = Date.now() + Math.floor(Math.random() * 100000);
+    if (b.dataset.ff === "__refresh") toast("已刷新");
+  } else feedFilter = b.dataset.ff;
   renderFeedFilters(); buildFeed();
 });
 function feedPool() {
@@ -269,16 +360,43 @@ function feedPool() {
 function buildFeed() {
   stopSpeak();
   const rnd = mulberry32(hashStr(feedFilter + ":" + feedSeed));
-  const pool = shuffled(feedPool(), rnd);
-  feedItems = pool.slice(0, 400).map((it, i) => {
-    const useSentence = it.e.s && it.e.s.length && rnd() < 0.3;
-    return { book: it.book, e: it.e, sentence: useSentence ? it.e.s[0] : null, bg: Math.floor(rnd() * 8) };
-  });
+  if (feedFilter === "quotes") {
+    feedItems = shuffled(QUOTES, rnd).map(q => ({ quote: q, bg: Math.floor(rnd() * 8) }));
+  } else {
+    const pool = shuffled(feedPool(), rnd);
+    feedItems = pool.slice(0, 400).map(it => {
+      const useSentence = it.e.s && it.e.s.length && rnd() < 0.3;
+      return { book: it.book, e: it.e, sentence: useSentence ? it.e.s[0] : null, bg: Math.floor(rnd() * 8) };
+    });
+    if (feedFilter === "all") { // 全部里偶尔混入名言，约每 7 张一张
+      const qs = shuffled(QUOTES, rnd);
+      for (let i = 6, qi = 0; i < feedItems.length && qi < qs.length; i += 7, qi++)
+        feedItems.splice(i, 0, { quote: qs[qi], bg: Math.floor(rnd() * 8) });
+    }
+  }
   feedRendered = 0; feedCurrent = 0;
   $("#feed").innerHTML = ""; $("#feed").scrollTop = 0;
   appendFeedCards(12);
 }
 function feedCardHtml(it, idx) {
+  const ghost = '<div class="feedGhost">' + String(idx + 1).padStart(2, "0") + "</div>";
+  if (it.quote) {
+    const q = it.quote, key = "quote:" + q.id, fav = isFav(key), liked = !!S.likes[key];
+    return '<div class="feedCard bg' + it.bg + (it.bg === 7 ? " darkCard" : "") + '" data-idx="' + idx +
+      '" data-saycard="' + esc(q.en) + '">' + ghost +
+      '<div class="feedInner"><div class="feedTags"><span>名言</span><span>' + esc(q.author) + "</span></div>" +
+      '<div class="feedQuote">“' + esc(q.en) + '”</div>' +
+      '<div class="feedAuthor">— ' + esc(q.author) + '</div>' +
+      '<div class="feedMean">' + esc(q.zh) + "</div>" +
+      '<button class="feedPlay" data-say="' + esc(q.en) + '">▶ 点卡片听发音</button></div>' +
+      '<div class="feedRail">' +
+        '<button class="railBtn' + (liked ? " liked" : "") + '" data-like="' + key + '"><span class="rc">' + (liked ? "♥" : "♡") + '</span>喜欢</button>' +
+        '<button class="railBtn" data-deepquote="' + idx + '"><span class="rc">⌕</span>深挖</button>' +
+        '<button class="railBtn' + (fav ? " on" : "") + '" data-favword="' + key + '" data-favbook="quotes"><span class="rc">' + (fav ? "★" : "☆") + '</span>收藏</button>' +
+      "</div>" +
+      '<div class="feedCaption"><div class="who">@世的英语</div><div class="cap">' + esc(q.author) +
+      '</div><div class="hash">#名言 #英语学习 #VOXIS</div></div></div>';
+  }
   const e = it.e, fav = isFav(e.w), liked = !!S.likes[e.w];
   const main = it.sentence
     ? '<div class="feedSentence">' + esc(it.sentence[0]) + '</div><div class="feedMean">' + esc(it.sentence[1]) + "</div>"
@@ -286,7 +404,7 @@ function feedCardHtml(it, idx) {
       '<div class="feedPhon">' + esc(phonOf(e)) + '</div><div class="feedMean">' + esc(meaningOf(e)) + "</div>" +
       (e.s && e.s[0] ? '<div class="feedEx"><div>' + esc(e.s[0][0]) + '</div><div class="zh">' + esc(e.s[0][1]) + "</div></div>" : "");
   const sayText = it.sentence ? it.sentence[0] : e.w;
-  return '<div class="feedCard bg' + it.bg + '" data-idx="' + idx + '" data-saycard="' + esc(sayText) + '">' +
+  return '<div class="feedCard bg' + it.bg + (it.bg === 7 ? " darkCard" : "") + '" data-idx="' + idx + '" data-saycard="' + esc(sayText) + '">' + ghost +
     '<div class="feedInner"><div class="feedTags"><span>' + esc(bookLabel(it.book)) + "</span><span>" +
     (it.sentence ? "句子" : "单词") + "</span></div>" + main +
     '<button class="feedPlay" data-say="' + esc(sayText) + '">▶ 点卡片听发音</button></div>' +
@@ -311,6 +429,8 @@ $("#feed").addEventListener("click", e => {
     like.classList.toggle("liked", on); like.querySelector(".rc").textContent = on ? "♥" : "♡"; return; }
   const deep = e.target.closest("[data-deep]");
   if (deep) { const it = feedItems[+deep.dataset.deep]; if (it) { stopSpeak(); openDeep(it.book, it.e); } return; }
+  const dq = e.target.closest("[data-deepquote]");
+  if (dq) { const it = feedItems[+dq.dataset.deepquote]; if (it && it.quote) { stopSpeak(); openQuoteDeep(it.quote); } return; }
   const fav = e.target.closest("[data-favword]");
   if (fav) { setFav(fav.dataset.favword, fav.dataset.favbook); refreshFavButtons(fav.dataset.favword); renderTodayStat(); return; }
   if (e.target.closest("[data-say]")) return; // 全局 data-say 处理
@@ -331,7 +451,7 @@ $("#feed").addEventListener("scroll", () => {
 function maybeAutoReadFeed() {
   if (currentPage !== "home" || !S.settings.autoRead) return;
   const it = feedItems[feedCurrent]; if (!it) return;
-  speak(it.sentence ? it.sentence[0] : it.e.w);
+  speak(it.quote ? it.quote.en : (it.sentence ? it.sentence[0] : it.e.w));
 }
 
 /* ---------------- 学习子页 ---------------- */
@@ -434,20 +554,32 @@ function renderFavBook() {
       '<button class="chip' + (favFilter === f[0] ? " on" : "") + '" data-favf="' + f[0] + '">' + f[1] + "</button>").join("") +
     (Object.keys(S.favs).length ? '<button class="chip" id="favClear" style="margin-left:auto">一键清空</button>' : "") + "</div>" +
     (entries.length ? '<div class="card" style="padding:6px 16px">' + entries.map(w => {
-        const hit = lookup(w), e = hit ? hit.e : null, fav = S.favs[w];
+        const fav = S.favs[w];
+        if (w.startsWith("quote:")) {
+          const q = quoteById(w.slice(6)); if (!q) return "";
+          return '<div class="listItem"><button style="flex:1;text-align:left;display:flex;gap:10px;align-items:center;min-width:0" data-favopen="' + esc(w) + '">' +
+            '<span class="w" style="font-size:15px">“' + esc(q.en) + '”</span><span class="m">' + esc(q.author) + " · " + esc(q.zh) + "</span></button>" +
+            '<span class="tag">名言</span>' +
+            '<button class="iconBtn" data-say="' + esc(q.en) + '">🔊</button>' +
+            '<button class="iconBtn" data-favdel="' + esc(w) + '" aria-label="取消收藏">✕</button></div>';
+        }
+        const hit = lookup(w), e = hit ? hit.e : null;
         return '<div class="listItem"><button style="flex:1;text-align:left;display:flex;gap:10px;align-items:center;min-width:0" data-favopen="' + esc(w) + '">' +
           '<span class="w">' + esc(w) + '</span><span class="m">' + esc(e ? meaningOf(e) : "") + "</span></button>" +
           (fav.cls ? '<span class="tag">' + clsName[fav.cls] + '</span>' : '<span class="tag grey">未分类</span>') +
           '<button class="iconBtn" data-say="' + esc(w) + '">🔊</button>' +
-          '<button class="iconBtn" data-favdel="' + esc(w) + '" aria-label="移除">✕</button></div>';
+          '<button class="iconBtn" data-favdel="' + esc(w) + '" aria-label="取消收藏">✕</button></div>';
       }).join("") + "</div>"
       : '<div class="emptyBox">还没有收藏。主页卡片右边点星星，或在学习里收藏认识/模糊/不会，词都会进这里。<br><button id="goHome">去主页刷卡</button></div>');
   $$("#learnBody [data-favf]").forEach(b => b.addEventListener("click", () => { favFilter = b.dataset.favf; renderFavBook(); }));
   $$("#learnBody [data-favopen]").forEach(b => b.addEventListener("click", () => {
-    const hit = lookup(b.dataset.favopen); if (hit) openDeep(hit.book, hit.e);
+    const w = b.dataset.favopen;
+    if (w.startsWith("quote:")) { const q = quoteById(w.slice(6)); if (q) openQuoteDeep(q); return; }
+    const hit = lookup(w); if (hit) openDeep(hit.book, hit.e);
   }));
   $$("#learnBody [data-favdel]").forEach(b => b.addEventListener("click", () => {
-    delete S.favs[b.dataset.favdel]; save(); renderTodayStat(); renderFavBook(); toast("已移除");
+    const w = b.dataset.favdel;
+    delete S.favs[w]; save(); renderTodayStat(); refreshFavButtons(w); renderFavBook(); toast("已取消收藏");
   }));
   const clr = $("#favClear");
   if (clr) clr.addEventListener("click", () => {
@@ -655,7 +787,7 @@ const DAILY_SENTENCES = [
   { title: "购物出行", items: [["How much is this?","这个多少钱？"],["That's too expensive for me.","对我来说太贵了。"],["I'll take it.","我买这个。"],["Which bus goes to the station?","哪路公交去车站？"],["Please stop here.","请在这里停。"]] }
 ];
 function renderSpeakCorner() {
-  $("#learnBody").innerHTML = '<div class="muted small" style="margin-bottom:12px">点任意一句听朗读，跟着念出来。语速和口音用上面学习页的全局设置。</div>' +
+  $("#learnBody").innerHTML = '<div class="muted small" style="margin-bottom:12px">点任意一句听朗读，跟着念出来。语速用上面学习页的全局设置，美音离线朗读。</div>' +
     DIALOGUES.map(d => '<h3 class="secTitle">' + esc(d.title) + "</h3>" + d.lines.map(l =>
       '<button class="dialogLine" data-say="' + esc(l[1]) + '"><div class="who">' + esc(l[0]) +
       '</div><div class="en">' + esc(l[1]) + '</div><div class="zh">' + esc(l[2]) + "　🔊</div></button>").join("")).join("");
@@ -783,27 +915,53 @@ function renderMe() {
   $$("#meBody [data-metab]").forEach(b => b.addEventListener("click", () => { meTab = b.dataset.metab; renderMe(); }));
   renderMeList();
 }
-function meWordList(words, emptyText) {
+function meWordList(words, emptyText, kind) {
   if (!words.length) return '<div class="emptyBox">' + emptyText + '<br><button id="meGoHome">去主页刷卡</button></div>';
+  const cancelLabel = kind === "like" ? "取消喜欢" : kind === "fav" ? "取消收藏" : "移出已学";
   return words.map(w => {
-    const hit = lookup(w);
+    let title, sub, say;
+    if (w.startsWith("quote:")) {
+      const q = quoteById(w.slice(6)); if (!q) return "";
+      title = "“" + q.en + "”"; sub = q.author + " · " + q.zh; say = q.en;
+    } else {
+      const hit = lookup(w);
+      title = w; sub = hit ? meaningOf(hit.e) : ""; say = w;
+    }
     return '<div class="listItem"><button style="flex:1;text-align:left;display:flex;gap:10px;align-items:center;min-width:0" data-meopen="' + esc(w) + '">' +
-      '<span class="w">' + esc(w) + '</span><span class="m">' + esc(hit ? meaningOf(hit.e) : "") + "</span></button>" +
-      '<button class="iconBtn" data-say="' + esc(w) + '">🔊</button></div>';
+      '<span class="w"' + (w.startsWith("quote:") ? ' style="font-size:15px"' : "") + '>' + esc(title) + '</span><span class="m">' + esc(sub) + "</span></button>" +
+      '<button class="iconBtn" data-say="' + esc(say) + '">🔊</button>' +
+      '<button class="iconBtn meCancel" data-meremove="' + esc(w) + '" aria-label="' + cancelLabel + '" title="' + cancelLabel + '">✕</button></div>';
   }).join("");
 }
 function renderMeList() {
   const box = $("#meList"); if (!box) return;
   if (meTab === "fav") box.innerHTML = meWordList(
     Object.keys(S.favs).sort((a, b) => (S.favs[b].ts || 0) - (S.favs[a].ts || 0)),
-    "还没有收藏。主页点星星，或学习里收藏，词都会进这里。");
+    "还没有收藏。主页点星星，或学习里收藏，词都会进这里。", "fav");
   else if (meTab === "like") box.innerHTML = meWordList(Object.keys(S.likes),
-    "还没有喜欢的。主页卡片右边点爱心，就会到这里。");
+    "还没有喜欢的。主页卡片右边点爱心，就会到这里。", "like");
   else box.innerHTML = meWordList(
     Object.keys(S.learned).sort((a, b) => String(S.learned[b]).localeCompare(String(S.learned[a]))),
-    "还没有学过的词。去学习里背今日 15 词吧。");
+    "还没有学过的词。去学习里背今日 15 词吧。", "learned");
   $$("#meList [data-meopen]").forEach(b => b.addEventListener("click", () => {
-    const hit = lookup(b.dataset.meopen); if (hit) openDeep(hit.book, hit.e);
+    const w = b.dataset.meopen;
+    if (w.startsWith("quote:")) { const q = quoteById(w.slice(6)); if (q) openQuoteDeep(q); return; }
+    const hit = lookup(w); if (hit) openDeep(hit.book, hit.e);
+  }));
+  $$("#meList [data-meremove]").forEach(b => b.addEventListener("click", () => {
+    const w = b.dataset.meremove;
+    if (meTab === "like") {
+      delete S.likes[w]; save();
+      $$('[data-like="' + CSS.escape(w) + '"]').forEach(h => {
+        h.classList.remove("liked"); const rc = h.querySelector(".rc"); if (rc) rc.textContent = "♡";
+      });
+      toast("已取消喜欢");
+    } else if (meTab === "fav") {
+      delete S.favs[w]; save(); renderTodayStat(); refreshFavButtons(w); toast("已取消收藏");
+    } else {
+      delete S.learned[w]; save(); toast("已移出已学单词本");
+    }
+    renderMeList();
   }));
   const gh = $("#meGoHome"); if (gh) gh.addEventListener("click", () => showPage("home"));
 }
@@ -823,8 +981,10 @@ function openSettings() {
       "</span></div>" +
     '<div class="setLine"><span>磨砂玻璃</span><label class="autoRead"><input type="checkbox" id="frostChk"' +
       (s.frost ? " checked" : "") + '><span class="switch"></span></label></div>' +
-    '<div class="muted small" style="margin-top:14px">VOXIS 纯单机版：词库和美音模型都在手机里，断网也能学。英音用手机系统语音。收藏、喜欢、资料都只存在这台手机。</div>');
+    '<button class="setLine" id="setRefresh"><span>刷新界面</span><span class="arr">⟳</span></button>' +
+    '<div class="muted small" style="margin-top:14px">VOXIS 纯单机版：词库和美音离线模型都在手机里，英语，不必在线。收藏、喜欢、资料都只存在这台手机。</div>');
   $("#setEditProfile").addEventListener("click", openEditProfile);
+  $("#setRefresh").addEventListener("click", () => location.reload());
   $$("#sheetBody [data-theme]").forEach(b => b.addEventListener("click", () => {
     S.settings.theme = b.dataset.theme; save(); applySettings(); openSettings();
   }));
@@ -860,22 +1020,39 @@ function openEditProfile() {
     field("昵称", "pfName", p.name, "世") + field("签名", "pfSig", p.sig, "慢慢学，一天一点点。") +
     '<div class="btnRow" style="margin:0 0 14px"><button class="btn" id="pfAvatar">换头像</button>' +
     '<button class="btn" id="pfCover">换背景图</button></div>' +
-    '<div class="formRow"><label>背景范围</label><div class="seg" id="coverScopeSeg">' +
+    '<div class="formRow"><label>我的背景范围（点完立刻生效）</label><div class="seg" id="coverScopeSeg">' +
       [["half","半面"],["full","整页"]].map(x =>
         '<button data-scope="' + x[0] + '"' + (p.coverScope === x[0] ? ' class="on"' : "") + ">" + x[1] + "</button>").join("") +
+      "</div></div>" +
+    '<div class="btnRow" style="margin:0 0 14px"><button class="btn" id="pfLearnBg">换学习背景</button>' +
+    '<button class="btn" id="pfLearnBgClear">清除学习背景</button></div>' +
+    '<div class="formRow"><label>学习背景范围（点完立刻生效）</label><div class="seg" id="learnScopeSeg">' +
+      [["half","半面"],["full","整页"]].map(x =>
+        '<button data-lscope="' + x[0] + '"' + (p.learnBgScope === x[0] ? ' class="on"' : "") + ">" + x[1] + "</button>").join("") +
       "</div></div>" +
     field("学校", "pfSchool", p.school, "如 东京大学") + field("国家/地区", "pfCountry", p.country, "如 日本") +
     field("性别", "pfGender", p.gender, "女 / 男 / 保密") + field("年龄", "pfAge", p.age, "如 18岁，可留空") +
     '<button class="btn primary" id="pfSave" style="width:100%">保存</button>' +
     '<button class="btn" id="pfReset" style="width:100%;margin-top:10px">恢复默认头像和背景</button>');
-  let scope = p.coverScope;
   $$("#coverScopeSeg button").forEach(b => b.addEventListener("click", () => {
-    scope = b.dataset.scope;
+    S.profile.coverScope = b.dataset.scope; save(); renderMe();
     $$("#coverScopeSeg button").forEach(x => x.classList.toggle("on", x === b));
+    toast(b.dataset.scope === "full" ? "我的背景：整页" : "我的背景：半面");
   }));
+  $$("#learnScopeSeg button").forEach(b => b.addEventListener("click", () => {
+    S.profile.learnBgScope = b.dataset.lscope; save(); applyLearnBg();
+    $$("#learnScopeSeg button").forEach(x => x.classList.toggle("on", x === b));
+    toast(b.dataset.lscope === "full" ? "学习背景：整页全屏" : "学习背景：半面");
+  }));
+  $("#pfLearnBg").addEventListener("click", () => pickImage(1080, url => {
+    S.profile.learnBg = url; save(); applyLearnBg(); toast("学习背景换好了，去学习页看");
+  }));
+  $("#pfLearnBgClear").addEventListener("click", () => {
+    S.profile.learnBg = ""; save(); applyLearnBg(); toast("学习背景已清除");
+  });
   $("#pfAvatar").addEventListener("click", () => pickImage(512, url => { S.profile.avatar = url; save(); renderMe(); toast("头像换好了"); }));
   $("#pfCover").addEventListener("click", () => pickImage(1080, url => { S.profile.cover = url; save(); renderMe(); toast("背景换好了"); }));
-  $("#pfReset").addEventListener("click", () => { S.profile.avatar = ""; S.profile.cover = ""; save(); renderMe(); toast("已恢复默认"); });
+  $("#pfReset").addEventListener("click", () => { S.profile.avatar = ""; S.profile.cover = ""; S.profile.learnBg = ""; save(); renderMe(); applyLearnBg(); toast("已恢复默认"); });
   $("#pfSave").addEventListener("click", () => {
     S.profile.name = $("#pfName").value.trim() || "世";
     S.profile.sig = $("#pfSig").value.trim();
@@ -883,7 +1060,6 @@ function openEditProfile() {
     S.profile.country = $("#pfCountry").value.trim();
     S.profile.gender = $("#pfGender").value.trim();
     S.profile.age = $("#pfAge").value.trim();
-    S.profile.coverScope = scope;
     save(); closeSheet(); renderMe(); toast("资料保存好了");
   });
 }
