@@ -99,10 +99,10 @@ jobs:
               if n == 0:
                   print('ERROR: android block not found'); sys.exit(1)
           # 版本号
-          s = re.sub(r'versionCode\s+\d+', 'versionCode 2', s, count=1)
-          s = re.sub(r'versionName\s+"[^"]*"', 'versionName "2.0"', s, count=1)
+          s = re.sub(r'versionCode\s+\d+', 'versionCode 3', s, count=1)
+          s = re.sub(r'versionName\s+"[^"]*"', 'versionName "2.1"', s, count=1)
           open(p, 'w', encoding='utf-8').write(s)
-          for needle in ('sherpa-onnx-2.0.1.aar', 'kotlin-stdlib', 'abiFilters', 'noCompress', 'versionCode 2'):
+          for needle in ('sherpa-onnx-2.0.1.aar', 'kotlin-stdlib', 'abiFilters', 'noCompress', 'versionCode 3'):
               if needle not in s:
                   print('ERROR: build.gradle patch missing ' + needle); sys.exit(1)
           print('build.gradle patched OK')
