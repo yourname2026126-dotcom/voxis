@@ -19,16 +19,19 @@ let S = {
   favs: {}, likes: {}, learned: {}, srs: {},
   today: { date: "", know: 0, fuzzy: 0, unknown: 0 }
 };
-try {
-  const raw = localStorage.getItem(LS_KEY);
-  if (raw) { const p = JSON.parse(raw);
+function reloadState() { // 从本地存储重读最新状态（手势刷新/进页面时用）
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
     S.settings = Object.assign(S.settings, p.settings || {});
     S.profile = Object.assign(S.profile, p.profile || {});
     S.favs = p.favs || {}; S.likes = p.likes || {}; S.learned = p.learned || {};
     S.srs = p.srs || {}; S.today = p.today || S.today;
     delete S.settings.accent; // v2.1 起只有美音，旧口音设置直接丢弃
-  }
-} catch (e) {}
+  } catch (e) {}
+}
+reloadState();
 function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) { toast("本地空间不够，图片没存下"); } }
 function todayStr() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth()+1) + "-" + d.getDate(); }
 if (S.today.date !== todayStr()) { S.today = { date: todayStr(), know: 0, fuzzy: 0, unknown: 0 }; }
@@ -161,7 +164,8 @@ function showPage(page) {
   tabOrder.forEach(p => $("#page-" + p).classList.toggle("active", p === page));
   $$(".tabBtn").forEach(b => b.classList.toggle("active", b.dataset.page === page));
   moveBubble(tabOrder.indexOf(page));
-  if (page === "me") renderMe();
+  if (page === "me") { reloadState(); renderMe(); } // 进「我的」永远是最新收藏/喜欢/已学
+  if (page === "learn" && currentSub === "favbook") { reloadState(); renderFavBook(); }
   if (page === "home") maybeAutoReadFeed();
 }
 $$(".tabBtn").forEach(b => b.addEventListener("click", () => showPage(b.dataset.page)));
@@ -340,14 +344,12 @@ const FEED_FILTERS = [["all", "全部"], ["cet4", "四级"], ["cet6", "六级"],
 function renderFeedFilters() {
   $("#feedFilters").innerHTML = FEED_FILTERS.map(f =>
     '<button class="feedChip' + (feedFilter === f[0] ? " on" : "") + '" data-ff="' + f[0] + '">' + f[1] + "</button>").join("") +
-    '<button class="feedChip" data-ff="__new">换一批</button>' +
-    '<button class="feedChip feedRefresh" data-ff="__refresh" aria-label="刷新">⟳</button>';
+    '<button class="feedChip" data-ff="__new">换一批</button>';
 }
 $("#feedFilters").addEventListener("click", e => {
   const b = e.target.closest("[data-ff]"); if (!b) return;
-  if (b.dataset.ff === "__new" || b.dataset.ff === "__refresh") {
+  if (b.dataset.ff === "__new") {
     feedSeed = Date.now() + Math.floor(Math.random() * 100000);
-    if (b.dataset.ff === "__refresh") toast("已刷新");
   } else feedFilter = b.dataset.ff;
   renderFeedFilters(); buildFeed();
 });
@@ -468,7 +470,7 @@ $("#subTabs").addEventListener("click", e => {
   currentSub = b.dataset.sub; stopSpeak(); renderSubTabs(); renderLearn();
 });
 function renderLearn() {
-  ({ cards: () => renderCards(true), favbook: renderFavBook, blind: renderBlind, phon: renderPhon,
+  ({ cards: () => renderCards(true), favbook: () => { reloadState(); renderFavBook(); }, blind: renderBlind, phon: renderPhon,
      search: renderSearch, speak: renderSpeakCorner, daily: renderDailyTalk, numbers: renderNumbers }
    [currentSub] || renderCards)();
 }
@@ -966,6 +968,60 @@ function renderMeList() {
   const gh = $("#meGoHome"); if (gh) gh.addEventListener("click", () => showPage("home"));
 }
 
+/* 「我的」手势刷新：没有刷新按键。像抖音一样往上滑，就地把最新
+   收藏/喜欢/已学刷进来，人还留在「我的」当前标签；顶部下拉也行。 */
+let meRefreshAt = 0, meTipTimer = null;
+function showMeRefreshTip() { // 被动小提示，不可点
+  let tip = $("#meRefreshTip");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "meRefreshTip"; tip.setAttribute("aria-hidden", "true");
+    tip.innerHTML = '<span class="meSpin"></span>已刷新';
+    document.body.appendChild(tip);
+  }
+  tip.classList.add("show");
+  clearTimeout(meTipTimer);
+  meTipTimer = setTimeout(() => tip.classList.remove("show"), 1100);
+}
+function refreshMeInPlace() {
+  const now = Date.now();
+  if (now - meRefreshAt < 800) return false; // 防连滑刷屏
+  meRefreshAt = now;
+  const page = $("#page-me");
+  const st = page ? page.scrollTop : 0;
+  reloadState();          // 重读本地最新收藏/喜欢/已学
+  renderMe();             // meTab 不变，还留在当前标签
+  if (page) page.scrollTop = st;
+  renderTodayStat();
+  showMeRefreshTip();
+  return true;
+}
+(function meSwipeRefresh() {
+  const page = $("#page-me"); if (!page) return;
+  let sx = 0, sy = 0, st0 = 0, startScroll = 0, tracking = false;
+  const point = e => (e.changedTouches && e.changedTouches[0]) ||
+                     (e.touches && e.touches[0]) || null;
+  page.addEventListener("touchstart", e => {
+    const t = point(e); if (!t) return;
+    sx = t.clientX; sy = t.clientY; st0 = Date.now();
+    startScroll = page.scrollTop; tracking = true;
+  }, { passive: true });
+  page.addEventListener("touchend", e => {
+    if (!tracking) return; tracking = false;
+    if (currentPage !== "me") return;
+    if (!$("#sheetWrap").classList.contains("hidden")) return; // 设置/弹层开着不刷
+    if (e.target.closest && e.target.closest("#tabbar,input,textarea,select")) return;
+    const t = point(e); if (!t) return;
+    const dx = t.clientX - sx, dy = t.clientY - sy, dt = Date.now() - st0;
+    if (dt > 900) return;                       // 慢慢拖着滚不算滑动刷新
+    if (Math.abs(dy) < 70) return;              // 幅度不够不刷
+    if (Math.abs(dy) < Math.abs(dx) * 1.5) return; // 横滑不刷
+    if (dy <= -70) refreshMeInPlace();          // 往上滑：主手势，任何位置
+    else if (dy >= 70 && startScroll <= 2) refreshMeInPlace(); // 顶部下拉：顺带支持
+  }, { passive: true });
+  page.addEventListener("touchcancel", () => { tracking = false; }, { passive: true });
+})();
+
 /* 设置（齿轮里；编辑资料也只在这里） */
 const THEMES = ["#0a84ff", "#2fbf71", "#ff5b8f", "#8b5cf6", "#f59e0b"];
 function openSettings() {
@@ -981,10 +1037,8 @@ function openSettings() {
       "</span></div>" +
     '<div class="setLine"><span>磨砂玻璃</span><label class="autoRead"><input type="checkbox" id="frostChk"' +
       (s.frost ? " checked" : "") + '><span class="switch"></span></label></div>' +
-    '<button class="setLine" id="setRefresh"><span>刷新界面</span><span class="arr">⟳</span></button>' +
-    '<div class="muted small" style="margin-top:14px">VOXIS 纯单机版：词库和美音离线模型都在手机里，英语，不必在线。收藏、喜欢、资料都只存在这台手机。</div>');
+    '<div class="muted small" style="margin-top:14px">VOXIS 纯单机版：词库和美音离线模型都在手机里，英语，不必在线。收藏、喜欢、资料都只存在这台手机。在「我的」页面往上滑，就能刷新最新收藏。</div>');
   $("#setEditProfile").addEventListener("click", openEditProfile);
-  $("#setRefresh").addEventListener("click", () => location.reload());
   $$("#sheetBody [data-theme]").forEach(b => b.addEventListener("click", () => {
     S.settings.theme = b.dataset.theme; save(); applySettings(); openSettings();
   }));
