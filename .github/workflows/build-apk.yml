@@ -1,0 +1,299 @@
+name: Build Android APK (VOXIS)
+
+on:
+  push:
+  workflow_dispatch:
+
+# Release 步骤需要写权限（创建/覆盖 apk-latest 的 APK 资产）
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Check standalone bundle (no server link, data present)
+        run: |
+          if grep -q '"url"' capacitor.config.json; then
+            echo 'ERROR: capacitor.config.json 不应再有 server.url，VOXIS 是纯单机版'
+            exit 1
+          fi
+          for f in www/index.html www/app.js www/style.css www/data/cet4.json www/data/cet6.json www/data/ielts.json www/data/daily.json native/VoxisTtsPlugin.java; do
+            test -s "$f" || { echo "ERROR: 缺文件 $f"; exit 1; }
+          done
+          if grep -rE 'https?://' www/index.html www/app.js www/style.css; then
+            echo 'ERROR: www 代码里不许有联网地址（纯单机）'
+            exit 1
+          fi
+          du -sh www
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Generate icon and splash from resources/
+        run: npx capacitor-assets generate --android
+
+      - name: Sync web assets
+        run: npx cap sync android
+
+      - name: Bundle offline American TTS (sherpa-onnx + Piper lessac)
+        run: |
+          set -e
+          mkdir -p android/app/libs android/app/src/main/assets/tts /tmp/ttsdl
+          cd /tmp/ttsdl
+          # 官方免费开源组件，版本钉死；构建时下载，不进仓库
+          curl -fL -o sherpa-onnx-2.0.1.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-2.0.1.aar
+          curl -fL -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2
+          curl -fL -o lexicon-en-us.txt https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/lexicon-en-us.txt
+          tar xjf model.tar.bz2
+          ls -lh sherpa-onnx-2.0.1.aar lexicon-en-us.txt vits-piper-en_US-lessac-medium/
+          cp sherpa-onnx-2.0.1.aar "$GITHUB_WORKSPACE/android/app/libs/"
+          cp vits-piper-en_US-lessac-medium/en_US-lessac-medium.onnx "$GITHUB_WORKSPACE/android/app/src/main/assets/tts/"
+          cp vits-piper-en_US-lessac-medium/tokens.txt "$GITHUB_WORKSPACE/android/app/src/main/assets/tts/"
+          cp lexicon-en-us.txt "$GITHUB_WORKSPACE/android/app/src/main/assets/tts/"
+          ls -lh "$GITHUB_WORKSPACE/android/app/src/main/assets/tts/"
+          # 原生插件源码进生成的安卓工程（与 MainActivity 同包名）
+          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/java/com/shi/voxis"
+          cp "$GITHUB_WORKSPACE/native/VoxisTtsPlugin.java" "$GITHUB_WORKSPACE/android/app/src/main/java/com/shi/voxis/"
+          cd "$GITHUB_WORKSPACE"
+          python3 - <<'PYEOF2'
+          import re, sys
+          p = 'android/app/build.gradle'
+          s = open(p, encoding='utf-8').read()
+          # 依赖：sherpa-onnx AAR + Kotlin 标准库（AAR 是 Kotlin 写的，运行时必需）
+          if 'sherpa-onnx-2.0.1.aar' not in s:
+              s, n = re.subn(r'(dependencies\s*\{)',
+                  r"\1\n    implementation files('libs/sherpa-onnx-2.0.1.aar')\n    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'",
+                  s, count=1)
+              if n == 0:
+                  print('ERROR: dependencies block not found'); sys.exit(1)
+          # 只打真机两种架构，APK 不背 x86 的库
+          if 'abiFilters' not in s:
+              s, n = re.subn(r'(defaultConfig\s*\{)',
+                  r'\1\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }',
+                  s, count=1)
+              if n == 0:
+                  print('ERROR: defaultConfig block not found'); sys.exit(1)
+          # 模型文件不压缩存储，原生层直接读 assets
+          if 'noCompress' not in s:
+              s, n = re.subn(r'(android\s*\{)',
+                  r"\1\n    aaptOptions { noCompress 'onnx' }",
+                  s, count=1)
+              if n == 0:
+                  print('ERROR: android block not found'); sys.exit(1)
+          # 版本号
+          s = re.sub(r'versionCode\s+\d+', 'versionCode 2', s, count=1)
+          s = re.sub(r'versionName\s+"[^"]*"', 'versionName "2.0"', s, count=1)
+          open(p, 'w', encoding='utf-8').write(s)
+          for needle in ('sherpa-onnx-2.0.1.aar', 'kotlin-stdlib', 'abiFilters', 'noCompress', 'versionCode 2'):
+              if needle not in s:
+                  print('ERROR: build.gradle patch missing ' + needle); sys.exit(1)
+          print('build.gradle patched OK')
+          PYEOF2
+          grep -E 'sherpa|kotlin-stdlib|abiFilters|noCompress|versionCode' android/app/build.gradle
+
+      - name: Patch AndroidManifest and styles - portrait, keyboard, edge-to-edge
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, sys
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          # 1) 硬件加速
+          if 'android:hardwareAccelerated' not in s:
+              s = s.replace('<application', '<application android:hardwareAccelerated="true"', 1)
+          # 2) 纯单机：删 INTERNET 权限，App 在系统层面就上不了网；禁明文流量
+          if 'usesCleartextTraffic' not in s:
+              s = s.replace('<application', '<application android:usesCleartextTraffic="false"', 1)
+          # 2b) 删除 INTERNET 权限（模板默认带，单机版不要）
+          s = re.sub(r'\s*<uses-permission android:name="android\.permission\.INTERNET"\s*/>', '', s)
+          # 3) MainActivity：竖屏锁定 + 键盘顶起（adjustResize）+ 刘海区 shortEdges
+          def patch_activity(m):
+              tag = m.group(0)
+              if 'screenOrientation' not in tag:
+                  tag = tag.replace('<activity', '<activity android:screenOrientation="portrait"', 1)
+              if 'windowSoftInputMode' not in tag:
+                  tag = tag.replace('<activity', '<activity android:windowSoftInputMode="adjustResize"', 1)
+              if 'windowLayoutInDisplayCutoutMode' not in tag:
+                  tag = tag.replace('<activity', '<activity android:windowLayoutInDisplayCutoutMode="shortEdges"', 1)
+              return tag
+          s2, n = re.subn(r'<activity\b[^>]*?android:name="\.MainActivity".*?>', patch_activity, s, count=1, flags=re.S)
+          if n == 0:
+              print('ERROR: MainActivity <activity> tag not found'); sys.exit(1)
+          s = s2
+          if 'android.permission.INTERNET' in s:
+              print('ERROR: INTERNET permission still present'); sys.exit(1)
+          for needle in ('screenOrientation="portrait"', 'windowSoftInputMode="adjustResize"',
+                         'windowLayoutInDisplayCutoutMode="shortEdges"', 'hardwareAccelerated="true"'):
+              if needle not in s:
+                  print('ERROR: manifest patch missing ' + needle); sys.exit(1)
+          open(p, 'w', encoding='utf-8').write(s)
+          print('AndroidManifest patched OK')
+
+          # 4) styles：窗口底色与 App 浅色底一致 #eef4ff（启动不闪黑/白），
+          #    状态栏/导航栏透明（edge-to-edge，内容靠空间 CSS 安全区避让），
+          #    状态栏深色图标（windowLightStatusBar=true），cutout shortEdges。
+          #    必须落进 MainActivity 自己的主题 AppTheme.NoActionBarLaunch，
+          #    只改 AppTheme 不生效（小屋工程踩过的坑），落不进去就大声失败。
+          def patch_styles_file(sp, items):
+              if not os.path.exists(sp):
+                  print('WARN: ' + sp + ' not found, skipping')
+                  return None
+              t = open(sp, encoding='utf-8').read()
+              targets = ['AppTheme.NoActionBarLaunch', 'AppTheme.NoActionBar', 'AppTheme']
+              for item_xml, item_name in items:
+                  for name in targets:
+                      m = re.search(r'(<style\s+name="' + re.escape(name) + r'"[^>]*>)(.*?)(</style>)', t, flags=re.S)
+                      if not m:
+                          continue
+                      body = m.group(2)
+                      m2 = re.search(r'<item\s+name="android:' + item_name + r'">([^<]*)</item>', body)
+                      if m2:
+                          if item_xml.split('>')[1].split('<')[0] == m2.group(1).strip():
+                              continue
+                          body = body[:m2.start()] + item_xml + body[m2.end():]
+                          t = t[:m.start()] + m.group(1) + body + m.group(3) + t[m.end():]
+                          continue
+                      t = t[:m.start()] + m.group(1) + '\n        ' + item_xml + body + m.group(3) + t[m.end():]
+              open(sp, 'w', encoding='utf-8').write(t)
+              t2 = open(sp, encoding='utf-8').read()
+              m = re.search(r'<style\s+name="AppTheme\.NoActionBarLaunch"[^>]*>(.*?)</style>', t2, flags=re.S)
+              ok = bool(m) and all(item_name in m.group(1) for _, item_name in items)
+              print(sp + ': AppTheme.NoActionBarLaunch patch ' + ('OK' if ok else 'FAILED'))
+              return ok
+          items = [
+              ('<item name="android:windowBackground">#eef4ff</item>', 'windowBackground'),
+              ('<item name="android:statusBarColor">@android:color/transparent</item>', 'statusBarColor'),
+              ('<item name="android:navigationBarColor">@android:color/transparent</item>', 'navigationBarColor'),
+              ('<item name="android:windowLightStatusBar">true</item>', 'windowLightStatusBar'),
+              ('<item name="android:windowLightNavigationBar">true</item>', 'windowLightNavigationBar'),
+              ('<item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>', 'windowLayoutInDisplayCutoutMode'),
+          ]
+          ok = patch_styles_file('android/app/src/main/res/values/styles.xml', items)
+          if ok is None:
+              print('ERROR: values/styles.xml not found'); sys.exit(1)
+          if not ok:
+              print('ERROR: styles patch did not land in AppTheme.NoActionBarLaunch'); sys.exit(1)
+          for v in ('values-v28', 'values-v30'):
+              sp = 'android/app/src/main/res/' + v + '/styles.xml'
+              if os.path.exists(sp) and patch_styles_file(sp, items) is False:
+                  print('ERROR: ' + sp + ' patch failed'); sys.exit(1)
+          PYEOF
+          grep -E 'portrait|adjustResize|shortEdges|hardwareAccelerated|usesCleartextTraffic' android/app/src/main/AndroidManifest.xml
+          grep -A10 'name="AppTheme.NoActionBarLaunch"' android/app/src/main/res/values/styles.xml | grep -E 'windowBackground|statusBarColor|windowLightStatusBar' || { echo 'ERROR: styles.xml missing edge-to-edge items'; exit 1; }
+
+      - name: Patch MainActivity - edge-to-edge, autoplay audio, WebView settings
+        run: |
+          python3 - <<'PYEOF'
+          import glob, re, sys
+          paths = sorted(glob.glob('android/app/src/main/java/**/MainActivity.java', recursive=True))
+          if not paths:
+              print('ERROR: MainActivity.java not found'); sys.exit(1)
+          p = paths[0]
+          print('Patching ' + p)
+          s = open(p, encoding='utf-8').read()
+          def ensure_import(stmt):
+              global s
+              if stmt not in s:
+                  m = re.search(r'^package\s+[^;]+;\s*\n', s, flags=re.M)
+                  if not m:
+                      print('ERROR: package line not found'); sys.exit(1)
+                  s = s[:m.end()] + stmt + '\n' + s[m.end():]
+          ensure_import('import android.os.Bundle;')
+          ensure_import('import android.webkit.WebSettings;')
+          ensure_import('import androidx.core.view.WindowCompat;')
+          if 'applyVoxisAdaptation' not in s:
+              stripped = s.rstrip()
+              if not stripped.endswith('}'):
+                  print('ERROR: MainActivity.java does not end with }'); sys.exit(1)
+              method = (
+                  "    private void applyVoxisAdaptation() {\n"
+                  "        // edge-to-edge：内容铺到状态栏/导航栏下，本地 CSS 用 safe-area 避让\n"
+                  "        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);\n"
+                  "        if (getBridge() != null && getBridge().getWebView() != null) {\n"
+                  "            WebSettings ws = getBridge().getWebView().getSettings();\n"
+                  "            // 自动朗读：不要求手势才能播音频（主页滑卡自动读、盲听自动播）\n"
+                  "            ws.setMediaPlaybackRequiresUserGesture(false);\n"
+                  "            ws.setDomStorageEnabled(true);\n"
+                  "            ws.setJavaScriptEnabled(true);\n"
+                  "            // 适配手机宽度：按 viewport 排版，不强制桌面缩放\n"
+                  "            ws.setUseWideViewPort(true);\n"
+                  "            ws.setLoadWithOverviewMode(true);\n"
+                  "            ws.setSupportZoom(false);\n"
+                  "            ws.setBuiltInZoomControls(false);\n"
+                  "        }\n"
+                  "    }\n"
+              )
+              s = stripped[:-1].rstrip() + '\n\n' + method + '}\n'
+          # 注册离线美音插件（Capacitor 要求在 super.onCreate 之前）
+          if 'registerPlugin(VoxisTtsPlugin.class)' not in s:
+              if 'super.onCreate' in s:
+                  s = s.replace('super.onCreate', 'registerPlugin(VoxisTtsPlugin.class);\n        super.onCreate', 1)
+              else:
+                  stripped = s.rstrip()
+                  s = stripped[:-1].rstrip() + ("\n\n    @Override\n    protected void onCreate(Bundle savedInstanceState) {\n"
+                      "        registerPlugin(VoxisTtsPlugin.class);\n        super.onCreate(savedInstanceState);\n"
+                      "        applyVoxisAdaptation();\n    }\n}\n")
+          if 'void onCreate' not in s:
+              stripped = s.rstrip()
+              s = stripped[:-1].rstrip() + (
+                  "\n\n    @Override\n"
+                  "    protected void onCreate(Bundle savedInstanceState) {\n"
+                  "        super.onCreate(savedInstanceState);\n"
+                  "        applyVoxisAdaptation();\n"
+                  "    }\n}\n")
+          elif 'applyVoxisAdaptation();' not in s:
+              m = re.search(r'(super\.onCreate\([^)]*\);\s*\n)', s)
+              if not m:
+                  print('ERROR: super.onCreate not found'); sys.exit(1)
+              s = s[:m.end()] + '        applyVoxisAdaptation();\n' + s[m.end():]
+          for needle in ('setDecorFitsSystemWindows', 'setMediaPlaybackRequiresUserGesture(false)',
+                         'applyVoxisAdaptation();', 'registerPlugin(VoxisTtsPlugin.class);'):
+              if needle not in s:
+                  print('ERROR: MainActivity patch missing ' + needle); sys.exit(1)
+          open(p, 'w', encoding='utf-8').write(s)
+          print('MainActivity patched OK')
+          PYEOF
+          grep -rE 'setDecorFitsSystemWindows|setMediaPlaybackRequiresUserGesture' android/app/src/main/java/ --include=MainActivity.java || { echo 'ERROR: MainActivity adaptation not found'; exit 1; }
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VOXIS-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to GitHub Release (direct download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk voxis.apk
+          if ! gh release view apk-latest >/dev/null 2>&1; then
+            gh release create apk-latest --prerelease \
+              --title 'VOXIS APK（最新）' \
+              --notes 'VOXIS 英语学习安卓版。点下面 voxis.apk 直接下载安装。每次构建自动覆盖更新。'
+          fi
+          gh release upload apk-latest voxis.apk --clobber
+          echo "下载链接: https://github.com/${{ github.repository }}/releases/download/apk-latest/voxis.apk"
